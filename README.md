@@ -1,3 +1,9 @@
+> **Moved to [`adonm/blood-web`](https://github.com/adonm/blood-web):** This package is now maintained inside the unified 10-package `blood-web` workspace at `pkg/webidl`.
+>
+> ```sh
+> blood pkg add github:adonm/blood-web@v0.7.3 --path pkg/webidl
+> ```
+
 # blood-webidl (`webidl`)
 
 Pure-[Blood](https://github.com/anomalyco/blood) (`caps: []`, `deps: []`, zero `unsafe`, zero FFI) **WHATWG WebIDL** parser, embedded core browser spec registry, and Blood binding code generator (`namespace webidl`).
