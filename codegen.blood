@@ -1,17 +1,9 @@
 namespace webidl
 
-// ============================================================================
-// Compact Declarative WebIDL Summary & Skeleton Code Generator
-// ============================================================================
-// Replaces legacy monolithic v1/v2 emitters with a single pure, deterministic
-// generator backed directly by `HostBridgeRegistry` (`registry.blood`).
-// Runtime binding synthesis for `pkg/web_runtime/webidl_generated.blood` lives
-// in `codegen_runtime.blood`.
+// Compact Declarative WebIDL Summary & Skeleton Code Generator backed by `HostBridgeRegistry`.
 
 priv fn is_ascii_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
 priv fn is_ascii_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
-priv fn to_ascii_lower_byte(b: u8) -> u8 { if is_ascii_upper(b) { b + 32 } else { b } }
-priv fn to_ascii_upper_byte(b: u8) -> u8 { if is_ascii_lower(b) { b - 32 } else { b } }
 
 /// Convert a WebIDL UpperCamelCase / acronym identifier (e.g. `HTMLElement`, `URLSearchParams`)
 /// into Blood `snake_case` (`html_element`, `url_search_params`).
@@ -25,14 +17,10 @@ pub fn to_snake_case(name: str) -> str {
                 let prev = name.byte(i - 1)
                 let prev_ld = is_ascii_lower(prev) || (prev >= '0' && prev <= '9')
                 let next_l = i + 1 < n && is_ascii_lower(name.byte(i + 1))
-                if prev != '_' && (prev_ld || (is_ascii_upper(prev) && next_l)) {
-                    out.push_byte('_')
-                }
+                if prev != '_' && (prev_ld || (is_ascii_upper(prev) && next_l)) { out.push_byte('_') }
             }
-            out.push_byte(to_ascii_lower_byte(b))
-        } else {
-            out.push_byte(b)
-        }
+            out.push_byte(b + 32)
+        } else { out.push_byte(b) }
     }
     out.to_str() ?? name.clone()
 }
@@ -41,7 +29,8 @@ priv fn to_screaming_snake(name: str) -> str {
     let snake = to_snake_case(name)
     let out = std.bytes.Bytes.with_capacity(snake.len())
     for i in 0..snake.len() {
-        out.push_byte(to_ascii_upper_byte(snake.byte(i)))
+        let b = snake.byte(i)
+        out.push_byte(if is_ascii_lower(b) { b - 32 } else { b })
     }
     out.to_str() ?? snake
 }
@@ -50,13 +39,12 @@ priv fn escape_blood_str(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 4)
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == '\\' { out.push_str("\\\\") }
-        else if b == '"' { out.push_str("\\\"") }
-        else if b == '\n' { out.push_str("\\n") }
-        else if b == '\r' { out.push_str("\\r") }
-        else if b == '\t' { out.push_str("\\t") }
-        else if b == '$' { out.push_str("$$") }
-        else { out.push_byte(b) }
+        match b {
+            '\\' => out.push_str("\\\\"), '"' => out.push_str("\\\"")
+            '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t"), '$' => out.push_str("$$")
+            _ => out.push_byte(b)
+        }
     }
     out.to_str() ?? s.clone()
 }
@@ -133,86 +121,53 @@ priv fn accumulate_iface_stats(file: IdlFile, iface: IdlInterface, mut stats: Co
 pub fn compute_codegen_stats(file: IdlFile) -> CodegenStats {
     let reg = build_host_bridge_registry(file)
     let stats = CodegenStats {
-        interface_count: file.interfaces.len()
-        mixin_count: file.mixins.len()
-        dictionary_count: file.dictionaries.len()
-        enum_count: file.enums.len()
-        typedef_count: file.typedefs.len()
-        callback_count: file.callbacks.len()
-        namespace_count: file.namespaces.len()
-        host_member_count: reg.members.len()
-        jit_direct_eligible_count: reg.jit_direct_count
-        pure_readonly_getter_count: reg.pure_readonly_getter_count
+        interface_count: file.interfaces.len(), mixin_count: file.mixins.len(),
+        dictionary_count: file.dictionaries.len(), enum_count: file.enums.len(),
+        typedef_count: file.typedefs.len(), callback_count: file.callbacks.len(),
+        namespace_count: file.namespaces.len(), host_member_count: reg.members.len(),
+        jit_direct_eligible_count: reg.jit_direct_count,
+        pure_readonly_getter_count: reg.pure_readonly_getter_count,
     }
-    for iface in file.interfaces {
-        accumulate_iface_stats(file, iface, mut stats)
-    }
+    for iface in file.interfaces { accumulate_iface_stats(file, iface, mut stats) }
     stats
 }
 
 priv fn member_override_key(m: HostMemberInfo) -> str {
-    if m.kind == "constructor" {
-        "${m.interface_name}#ctor"
-    } else if m.kind == "getter" {
-        "${m.interface_name}#attr:${m.member_name}#get"
-    } else if m.kind == "setter" {
-        "${m.interface_name}#attr:${m.member_name}#set"
-    } else {
-        "${m.interface_name}#method:${m.member_name}"
+    match m.kind {
+        "constructor" => "${m.interface_name}#ctor"
+        "getter" => "${m.interface_name}#attr:${m.member_name}#get"
+        "setter" => "${m.interface_name}#attr:${m.member_name}#set"
+        _ => "${m.interface_name}#method:${m.member_name}"
     }
 }
 
 priv fn member_const_name(prefix: str, m: HostMemberInfo) -> str {
-    let iface_u = to_screaming_snake(m.interface_name)
-    if m.kind == "constructor" {
-        "${prefix}${iface_u}_CTOR"
-    } else if m.kind == "getter" {
-        "${prefix}${iface_u}_${to_screaming_snake(m.member_name)}_GET"
-    } else if m.kind == "setter" {
-        "${prefix}${iface_u}_${to_screaming_snake(m.member_name)}_SET"
-    } else {
-        "${prefix}${iface_u}_${to_screaming_snake(m.member_name)}"
+    let u = to_screaming_snake(m.interface_name)
+    match m.kind {
+        "constructor" => "${prefix}${u}_CTOR"
+        "getter" => "${prefix}${u}_${to_screaming_snake(m.member_name)}_GET"
+        "setter" => "${prefix}${u}_${to_screaming_snake(m.member_name)}_SET"
+        _ => "${prefix}${u}_${to_screaming_snake(m.member_name)}"
     }
 }
 
 priv fn emit_decl_header(mut out: std.bytes.Bytes, file: IdlFile, opts: CodegenOptions) {
-    out.push_str("// Auto-generated by webidl.generate_blood\n")
-    out.push_str("// Summary: ${summarize(file)}\n\n")
-    out.push_str("namespace ${opts.target_namespace}\n\n")
-    out.push_str("pub const WEBIDL_NATIVE_ID_BASE: u32 = ${opts.native_id_base}\n\n")
+    out.push_str("// Auto-generated by webidl.generate_blood\n// Summary: ${summarize(file)}\n\nnamespace ${opts.target_namespace}\n\npub const WEBIDL_NATIVE_ID_BASE: u32 = ${opts.native_id_base}\n\n")
     if opts.use_host_value && opts.emit_host_kind_consts {
         let jns = opts.js_namespace
-        out.push_str("pub const HOST_KIND_NODE: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_node} }\n")
-        out.push_str("pub const HOST_KIND_STYLE: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_style} }\n")
-        out.push_str("pub const HOST_KIND_CLASS_LIST: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_class_list} }\n")
-        out.push_str("pub const HOST_KIND_DATASET: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_dataset} }\n\n")
+        out.push_str("pub const HOST_KIND_NODE: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_node} }\npub const HOST_KIND_STYLE: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_style} }\npub const HOST_KIND_CLASS_LIST: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_class_list} }\npub const HOST_KIND_DATASET: $jns.HostKind = $jns.HostKind { raw: ${opts.host_kind_dataset} }\n\n")
     }
 }
 
 priv fn emit_decl_descriptors(mut out: std.bytes.Bytes, reg: HostBridgeRegistry) {
-    out.push_str("pub struct InterfaceDescriptor {\n")
-    out.push_str("    pub name: str\n    pub parent: Option<str> = .None\n")
-    out.push_str("    pub has_constructor: bool = false\n    pub to_string_tag: str = \"\"\n")
-    out.push_str("    pub attributes: Vec<str> = []\n    pub methods: Vec<str> = []\n}\n\n")
-    out.push_str("pub struct PrototypeRegistration {\n")
-    out.push_str("    pub name: str\n    pub parent: Option<str> = .None\n")
-    out.push_str("    pub has_constructor: bool = false\n}\n\n")
-    out.push_str("pub fn all_descriptors() -> Vec<InterfaceDescriptor> {\n    [\n")
+    out.push_str("pub struct InterfaceDescriptor {\n    pub name: str\n    pub parent: Option<str> = .None\n    pub has_constructor: bool = false\n    pub to_string_tag: str = \"\"\n    pub attributes: Vec<str> = []\n    pub methods: Vec<str> = []\n}\n\npub struct PrototypeRegistration {\n    pub name: str\n    pub parent: Option<str> = .None\n    pub has_constructor: bool = false\n}\n\npub fn all_descriptors() -> Vec<InterfaceDescriptor> {\n    [\n")
     for iface in reg.interfaces {
-        out.push_str("        InterfaceDescriptor { name: \"${escape_blood_str(iface.name)}\", parent: ")
-        rt_emit_opt_str(mut out, iface.parent)
-        out.push_str(", has_constructor: ${if iface.has_constructor { "true" } else { "false" }}, to_string_tag: \"${escape_blood_str(iface.name)}\", attributes: ")
-        rt_emit_str_vec(mut out, iface.attributes)
-        out.push_str(", methods: ")
-        rt_emit_str_vec(mut out, iface.methods)
-        out.push_str(" },\n")
+        let n = escape_blood_str(iface.name)
+        out.push_str("        InterfaceDescriptor { name: \"$n\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${rt_bool(iface.has_constructor)}, to_string_tag: \"$n\", attributes: ${rt_str_vec(iface.attributes)}, methods: ${rt_str_vec(iface.methods)} },\n")
     }
-    out.push_str("    ]\n}\n\n")
-    out.push_str("pub fn all_prototype_registrations() -> Vec<PrototypeRegistration> {\n    [\n")
+    out.push_str("    ]\n}\n\npub fn all_prototype_registrations() -> Vec<PrototypeRegistration> {\n    [\n")
     for iface in reg.interfaces {
-        out.push_str("        PrototypeRegistration { name: \"${escape_blood_str(iface.name)}\", parent: ")
-        rt_emit_opt_str(mut out, iface.parent)
-        out.push_str(", has_constructor: ${if iface.has_constructor { "true" } else { "false" }} },\n")
+        out.push_str("        PrototypeRegistration { name: \"${escape_blood_str(iface.name)}\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${rt_bool(iface.has_constructor)} },\n")
     }
     out.push_str("    ]\n}\n")
 }
@@ -221,21 +176,13 @@ priv fn emit_decl_skeletons(mut out: std.bytes.Bytes, reg: HostBridgeRegistry, o
     let jns = opts.js_namespace
     let host_ty = opts.host_type
     if opts.reentrant_coercions {
-        out.push_str("\npub fn to_dom_string_vm(mut vm: $jns.Vm, mut host: $host_ty, val: $jns.Value) -> str {\n")
-        out.push_str("    let _ = host\n    val.to_display(vm.heap)\n}\n")
+        out.push_str("\npub fn to_dom_string_vm(mut vm: $jns.Vm, mut host: $host_ty, val: $jns.Value) -> str {\n    let _ = host\n    val.to_display(vm.heap)\n}\n")
     }
     if opts.emit_installers {
-        out.push_str("\npub fn install_webidl_interfaces(mut heap: $jns.Heap, global_env: $jns.EnvId, sym_tag: $jns.SymId) {\n")
-        out.push_str("    let _ = heap; let _ = global_env; let _ = sym_tag\n")
-        out.push_str("    // Declarative registration table (${reg.interfaces.len()} interfaces, ${reg.members.len()} members)\n}\n")
+        out.push_str("\npub fn install_webidl_interfaces(mut heap: $jns.Heap, global_env: $jns.EnvId, sym_tag: $jns.SymId) {\n    let _ = heap; let _ = global_env; let _ = sym_tag\n    // Declarative registration table (${reg.interfaces.len()} interfaces, ${reg.members.len()} members)\n}\n")
     }
     if opts.emit_native_router {
-        out.push_str("\npub fn dispatch_webidl_native(\n")
-        out.push_str("    mut vm: $jns.Vm, mut host: $host_ty, native_id: u32,\n")
-        out.push_str("    receiver: $jns.Value, args: Vec<$jns.Value>,\n")
-        out.push_str(") -> Option<$jns.Value> {\n")
-        out.push_str("    let _ = vm; let _ = host; let _ = native_id; let _ = receiver; let _ = args\n")
-        out.push_str("    .None\n}\n")
+        out.push_str("\npub fn dispatch_webidl_native(\n    mut vm: $jns.Vm, mut host: $host_ty, native_id: u32,\n    receiver: $jns.Value, args: Vec<$jns.Value>,\n) -> Option<$jns.Value> {\n    let _ = vm; let _ = host; let _ = native_id; let _ = receiver; let _ = args\n    .None\n}\n")
     }
 }
 
@@ -243,30 +190,22 @@ priv fn emit_decl_skeletons(mut out: std.bytes.Bytes, reg: HostBridgeRegistry, o
 pub fn generate_blood_with_options(file: IdlFile, options: CodegenOptions) -> str {
     let reg = build_host_bridge_registry_from(file, options.native_id_base)
     let overrides: Map<str, u32> = Map.with_capacity(options.native_id_overrides.len())
-    for (k, v) in options.native_id_overrides {
-        overrides.insert(k.clone(), v)
-    }
+    for (k, v) in options.native_id_overrides { overrides.insert(k.clone(), v) }
     let out = std.bytes.Bytes.with_capacity(16384)
     emit_decl_header(mut out, file, options)
     for m in reg.members {
-        let key = member_override_key(m)
-        let id = overrides.get_cloned(key) ?? m.native_id
+        let id = overrides.get_cloned(member_override_key(m)) ?? m.native_id
         out.push_str("pub const ${member_const_name(options.constant_prefix, m)}: u32 = $id\n")
     }
     out.push_byte('\n')
     emit_decl_descriptors(mut out, reg)
-    if !options.metadata_only {
-        emit_decl_skeletons(mut out, reg, options)
-    }
+    if !options.metadata_only { emit_decl_skeletons(mut out, reg, options) }
     out.to_str() ?? ""
 }
 
 /// Generate a declarative Blood binding module targeting `js_namespace`.
 pub fn generate_blood_with(file: IdlFile, target_namespace: str, js_namespace: str) -> str {
-    generate_blood_with_options(file, CodegenOptions {
-        target_namespace: target_namespace.clone()
-        js_namespace: js_namespace.clone()
-    })
+    generate_blood_with_options(file, CodegenOptions { target_namespace: target_namespace.clone(), js_namespace: js_namespace.clone() })
 }
 
 /// Generate a declarative Blood binding module defaulting JS runtime types to `web_js`.
@@ -276,14 +215,11 @@ pub fn generate_blood(file: IdlFile, target_namespace: str) -> str {
 
 /// Produce a concise single-line summary of definitions in `file`.
 pub fn summarize(file: IdlFile) -> str {
-    let iface_count = file.interfaces.len()
     let method_count: u64 = 0
     let attr_count: u64 = 0
     for iface in file.interfaces {
         method_count += iface.methods.len()
         attr_count += iface.attributes.len()
     }
-    let dict_count = file.dictionaries.len()
-    let enum_count = file.enums.len()
-    "$iface_count interfaces, $method_count methods, $attr_count attributes, $dict_count dictionaries, $enum_count enums"
+    "${file.interfaces.len()} interfaces, $method_count methods, $attr_count attributes, ${file.dictionaries.len()} dictionaries, ${file.enums.len()} enums"
 }
