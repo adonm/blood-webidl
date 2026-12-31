@@ -291,37 +291,22 @@ test "reports syntax errors with line and column coordinates" {
     assert bad_top.is_err()
 }
 
-test "generates idiomatic Blood bindings for core WHATWG specs" {
+test "generates declarative Blood descriptors and native IDs for core WHATWG specs" {
     let file = parse_core_web_specs()?
     let code = generate_blood(file, "app.bindings")
 
     assert code.contains("namespace app.bindings")
+    assert code.contains("pub const WEBIDL_NATIVE_ID_BASE: u32 = 5000")
+    assert code.contains("pub const NAT_EVENT_TARGET_CTOR: u32 = 5000")
     assert code.contains("pub struct InterfaceDescriptor")
-    assert code.contains("pub enum BindingError")
-    assert code.contains("pub fn coerce_dom_string(heap: js.Heap, val: js.Value) -> str")
-    assert code.contains("pub fn coerce_boolean(heap: js.Heap, val: js.Value) -> bool")
-    assert code.contains("pub fn coerce_f64(heap: js.Heap, val: js.Value) -> f64 fails { BindingError }")
-    assert code.contains("pub fn coerce_u64(heap: js.Heap, val: js.Value) -> u64 fails { BindingError }")
-    assert code.contains("pub fn require_args(iface: str, member: str, args: Vec<js.Value>, min_args: u64) fails { BindingError }")
-
-    // Check prototype descriptors and parent chains
-    assert code.contains("pub fn element_descriptor() -> InterfaceDescriptor")
+    assert code.contains("pub struct PrototypeRegistration")
     assert code.contains("parent: .Some(\"Node\")")
-    assert code.contains("pub fn html_element_descriptor() -> InterfaceDescriptor")
     assert code.contains("parent: .Some(\"Element\")")
-    assert code.contains("pub fn url_search_params_descriptor() -> InterfaceDescriptor")
     assert code.contains("has_constructor: true")
-
-    // Check getter/setter/method dispatch stubs, readonly TypeError, and arg count checks
-    assert code.contains("pub fn element_get_attr(")
-    assert code.contains("pub fn element_set_attr(")
-    assert code.contains("Cannot assign to read only property 'tagName' of 'Element'")
-    assert code.contains("pub fn element_call_method(")
-    assert code.contains("require_args(\"Element\", \"setAttribute\", args, 2)?")
-    assert code.contains("pub fn url_construct(")
-    assert code.contains("require_args(\"URL\", \"constructor\", args, 1)?")
-    assert code.contains("pub fn validate_request_mode(value: str) -> bool")
     assert code.contains("pub fn all_descriptors() -> Vec<InterfaceDescriptor>")
+    assert code.contains("pub fn all_prototype_registrations() -> Vec<PrototypeRegistration>")
+    assert !code.contains("unsafe")
+    assert !code.contains("extern")
 }
 
 test "to_snake_case handles acronyms and camelCase identifiers" {
@@ -376,10 +361,22 @@ test "merges partial interface declared before base and handles partial mixin an
     assert code.contains("\"ping\"")
     assert code.contains("\"pong\"")
 
-    // Verify custom JS runtime namespace override
-    let custom = generate_blood_with(file, "custom.bindings", "runtime.js")
+    // Verify custom JS runtime namespace override & v2 skeleton flags
+    let custom = generate_blood_with_options(file, CodegenOptions {
+        target_namespace: "custom.bindings"
+        js_namespace: "runtime.web_js"
+        use_host_value: true
+        emit_installers: true
+        emit_native_router: true
+        reentrant_coercions: true
+        host_type: "TestHost"
+    })
     assert custom.contains("namespace custom.bindings")
-    assert custom.contains("heap: runtime.js.Heap, val: runtime.js.Value")
+    assert custom.contains("pub const HOST_KIND_NODE: runtime.web_js.HostKind")
+    assert custom.contains("pub fn to_dom_string_vm(mut vm: runtime.web_js.Vm, mut host: TestHost")
+    assert custom.contains("pub fn install_webidl_interfaces(mut heap: runtime.web_js.Heap")
+    assert custom.contains("pub fn dispatch_webidl_native(")
+    assert !custom.contains(".DomNode(")
 }
 
 test "parses special operations, callbacks, FrozenArray, and deduplicates overloaded methods in codegen" {
@@ -407,8 +404,8 @@ test "parses special operations, callbacks, FrozenArray, and deduplicates overlo
     assert bag.methods[0].special == .Some("getter")
 
     let code = generate_blood(file, "app.bag")
-    assert code.contains("require_args(\"Bag\", \"put\", args, 1)?")
-    assert code.contains("coerce_dom_string(heap, args[0])")
+    assert code.contains("pub const NAT_BAG_PUT: u32 = ")
+    assert code.contains("\"tags\"")
 }
 
 test "reports detailed errors for malformed strings, enums, nullability, and modifiers" {
@@ -430,11 +427,460 @@ test "reports detailed errors for malformed strings, enums, nullability, and mod
     }
 }
 
-test "type_coercion_expr maps WebIDL primitives to JS Value coercions" {
-    assert type_coercion_expr(.Primitive("DOMString"), "v") == "coerce_dom_string(heap, v)"
-    assert type_coercion_expr(.Nullable(.Primitive("USVString")), "v") == "coerce_dom_string(heap, v)"
-    assert type_coercion_expr(.Primitive("boolean"), "v") == "coerce_boolean(heap, v)"
-    assert type_coercion_expr(.Primitive("unsigned long"), "v") == "coerce_u64(heap, v)?"
-    assert type_coercion_expr(.Primitive("unrestricted double"), "v") == "coerce_f64(heap, v)?"
-    assert type_coercion_expr(.Named("Node"), "v") == "v"
+
+test "parses modern extended attributes including ReflectDefault, ReflectOnly, ReflectRange, PutForwards, Unscopable, Clamp, EnforceRange, Default" {
+    let src = r#"
+        [Exposed=(Window, Worker), Serializable]
+        interface RichElement : Element {
+            [CEReactions, Reflect] attribute DOMString id;
+            [CEReactions, Reflect="for"] attribute DOMString htmlFor;
+            [CEReactions, ReflectURL] attribute USVString href;
+            [CEReactions, Reflect, ReflectOnly=("ltr", "rtl", "auto"), ReflectDefault="auto"] attribute DOMString dir;
+            [CEReactions, Reflect, ReflectDefault=-1, ReflectRange=(-1, 32767)] attribute long tabIndex;
+            [SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
+            [Unscopable] undefined remove();
+            [Default] object toJSON();
+            undefined setPixel([Clamp] octet r, [EnforceRange] unsigned long x);
+        };
+    "#
+    let file = parse(src)?
+    let .Some(iface) = file.find_interface("RichElement") else { assert false }
+    assert iface.has_ext_attr("Serializable")
+    let .Some(exp) = iface.get_ext_attr("Exposed") else { assert false }
+    assert exp.values == ["Window", "Worker"]
+
+    let .Some(html_for) = iface.find_attr("htmlFor") else { assert false }
+    assert html_for.has_ext_attr("Reflect")
+    let .Some(r_ea) = html_for.get_ext_attr("Reflect") else { assert false }
+    assert r_ea.value == .Some("for")
+
+    let .Some(href) = iface.find_attr("href") else { assert false }
+    assert href.has_ext_attr("ReflectURL")
+
+    let .Some(dir) = iface.find_attr("dir") else { assert false }
+    let .Some(ro) = dir.get_ext_attr("ReflectOnly") else { assert false }
+    assert ro.values == ["ltr", "rtl", "auto"]
+    let .Some(rd) = dir.get_ext_attr("ReflectDefault") else { assert false }
+    assert rd.value == .Some("auto")
+
+    let .Some(tab) = iface.find_attr("tabIndex") else { assert false }
+    let .Some(td) = tab.get_ext_attr("ReflectDefault") else { assert false }
+    assert td.value == .Some("-1")
+    let .Some(rr) = tab.get_ext_attr("ReflectRange") else { assert false }
+    assert rr.values == ["-1", "32767"]
+
+    let .Some(rel) = iface.find_attr("relList") else { assert false }
+    assert rel.readonly
+    let .Some(pf) = rel.get_ext_attr("PutForwards") else { assert false }
+    assert pf.value == .Some("value")
+
+    let .Some(rem) = iface.find_method("remove") else { assert false }
+    assert rem.has_ext_attr("Unscopable")
+
+    let .Some(to_json) = iface.find_method("toJSON") else { assert false }
+    assert to_json.has_ext_attr("Default")
+
+    let .Some(px) = iface.find_method("setPixel") else { assert false }
+    assert px.args.len() == 2
+    assert px.args[0].has_ext_attr("Clamp")
+    assert px.args[1].has_ext_attr("EnforceRange")
+}
+
+test "parses type-level extended attributes inside arguments, attributes, unions, sequences, and typedefs" {
+    let src = r#"
+        typedef [AllowShared] ArrayBufferView SharedBytes;
+        typedef ([Clamp] octet or DOMString) ClampedOrString;
+        interface TypeExtDemo {
+            attribute [LegacyNullToEmptyString] DOMString label;
+            undefined fill(sequence<[Clamp] octet> bytes, ([EnforceRange] unsigned long or USVString) offset);
+        };
+    "#
+    let file = parse(src)?
+    let .Some(sb) = file.find_typedef("SharedBytes") else { assert false }
+    assert sb.ty.has_ext_attr("AllowShared")
+    assert sb.ty.is_buffer_source()
+
+    let .Some(cs) = file.find_typedef("ClampedOrString") else { assert false }
+    assert cs.ty.to_string() == "([Clamp] octet or DOMString)"
+
+    let .Some(demo) = file.find_interface("TypeExtDemo") else { assert false }
+    let .Some(label) = demo.find_attr("label") else { assert false }
+    assert label.has_ext_attr("LegacyNullToEmptyString")
+    assert label.ty.unwrap_annotated() == .Primitive("DOMString")
+
+    let .Some(fill) = demo.find_method("fill") else { assert false }
+    assert fill.args[0].ty.to_string() == "sequence<[Clamp] octet>"
+    assert fill.args[1].ty.to_string() == "([EnforceRange] unsigned long or USVString)"
+}
+
+test "parses maplike, setlike, async iterable, callbacks with full args, and namespaces" {
+    let src = r#"
+        callback OnFrame = undefined (double timestamp, optional boolean dropped = false);
+
+        [Exposed=*]
+        namespace console {
+            undefined log(any... data);
+            readonly attribute unsigned long version;
+        };
+
+        partial namespace console {
+            undefined warn(any... data);
+        };
+
+        interface StyleMap {
+            readonly maplike<USVString, DOMString>;
+        };
+
+        interface LiveMap {
+            maplike<DOMString, any>;
+        };
+
+        interface TagSet {
+            setlike<DOMString>;
+        };
+
+        interface ReadonlyTagSet {
+            readonly setlike<DOMString>;
+        };
+
+        interface AsyncStream {
+            async iterable<Uint8Array>(optional object options = {});
+        };
+    "#
+    let file = parse(src)?
+    let .Some(cb) = file.find_callback("OnFrame") else { assert false }
+    assert cb.args.len() == 2
+    assert cb.args[0].name == "timestamp"
+    assert cb.args[1].default_value == .Some("false")
+
+    let .Some(con) = file.find_namespace("console") else { assert false }
+    assert con.methods.len() == 2
+    assert con.attributes.len() == 1
+    assert con.attributes[0].readonly
+
+    let .Some(sm) = file.find_interface("StyleMap") else { assert false }
+    let .Some(sml) = sm.maplike else { assert false }
+    assert sml.readonly
+    assert sml.key_type == .Primitive("USVString")
+    assert sml.value_type == .Primitive("DOMString")
+
+    let .Some(lm) = file.find_interface("LiveMap") else { assert false }
+    let .Some(lml) = lm.maplike else { assert false }
+    assert !lml.readonly
+
+    let .Some(ts) = file.find_interface("TagSet") else { assert false }
+    let .Some(tsl) = ts.setlike else { assert false }
+    assert !tsl.readonly
+    assert tsl.value_type == .Primitive("DOMString")
+
+    let .Some(rts) = file.find_interface("ReadonlyTagSet") else { assert false }
+    let .Some(rtsl) = rts.setlike else { assert false }
+    assert rtsl.readonly
+
+    let .Some(as_iface) = file.find_interface("AsyncStream") else { assert false }
+    assert as_iface.is_async_iterable
+    assert as_iface.async_iterable_args.len() == 1
+    assert as_iface.iterable_types.len() == 1
+}
+
+test "resolves typedef chains, inheritance chains, subtype checks, and sorted dictionary inheritance fields" {
+    let src = r#"
+        typedef USVString UrlAlias;
+        typedef UrlAlias DeepUrl;
+        dictionary BaseDict {
+            boolean zFlag = false;
+            DOMString aName = "x";
+        };
+        dictionary MidDict : BaseDict {
+            long mCount = 1;
+            long bCount = 2;
+        };
+        interface EventTarget {};
+        interface Node : EventTarget {};
+        interface Element : Node {};
+        interface HTMLElement : Element {};
+    "#
+    let file = parse(src)?
+    let resolved = file.resolve_typedef(.Named("DeepUrl"))
+    assert resolved == .Primitive("USVString")
+
+    let chain = file.inheritance_chain("HTMLElement")
+    assert chain == ["HTMLElement", "Element", "Node", "EventTarget"]
+    assert file.is_subtype_of("HTMLElement", "Node")
+    assert file.is_subtype_of("HTMLElement", "EventTarget")
+    assert file.is_subtype_of("Node", "Node")
+    assert !file.is_subtype_of("EventTarget", "Node")
+
+    let fields = file.effective_dict_fields("MidDict")
+    assert fields.len() == 4
+    // Root ancestor fields first (lexicographically sorted), then derived fields (lexicographically sorted)
+    assert fields[0].name == "aName"
+    assert fields[1].name == "zFlag"
+    assert fields[2].name == "bCount"
+    assert fields[3].name == "mCount"
+}
+
+
+test "supports constant_prefix, native_id_overrides, metadata_only, and deterministic output" {
+    let file = parse_core_web_specs()?
+    let code1 = generate_blood_with_options(file, CodegenOptions {
+        target_namespace: "web_runtime"
+        native_id_base: 6000
+        constant_prefix: "WIDL_"
+        native_id_overrides: [("EventTarget#ctor", 9001u32)]
+        metadata_only: true
+    })
+    let code2 = generate_blood_with_options(file, CodegenOptions {
+        target_namespace: "web_runtime"
+        native_id_base: 6000
+        constant_prefix: "WIDL_"
+        native_id_overrides: [("EventTarget#ctor", 9001u32)]
+        metadata_only: true
+    })
+    assert code1 == code2
+    assert code1.contains("pub const WEBIDL_NATIVE_ID_BASE: u32 = 6000")
+    assert code1.contains("pub const WIDL_EVENT_TARGET_CTOR: u32 = 9001")
+    assert code1.contains("pub fn all_descriptors() -> Vec<InterfaceDescriptor>")
+    assert !code1.contains("pub fn install_webidl_interfaces(")
+    assert !code1.contains("pub fn dispatch_webidl_native(")
+    assert summarize(file).contains("12 interfaces")
+}
+
+test "parses full 107-interface browser_web_specs suite and computes accurate CodegenStats" {
+    let file = parse_browser_web_specs()?
+    assert file.interfaces.len() == 107
+    assert file.mixins.len() == 10
+    assert file.callbacks.len() == 5
+    assert file.namespaces.len() == 2
+    assert file.dictionaries.len() >= 46
+    assert file.enums.len() >= 27
+
+    let must_have = [
+        // DOM Core, XML & Shadow/Custom Elements
+        "EventTarget", "Event", "CustomEvent", "Node", "Document", "DocumentFragment",
+        "ShadowRoot", "Element", "HTMLElement", "HTMLStyleElement", "HTMLLinkElement",
+        "HTMLTemplateElement", "HTMLSlotElement", "CharacterData", "Text", "Comment",
+        "Attr", "AbstractRange", "StaticRange", "Range", "DOMTokenList", "NamedNodeMap",
+        "NodeList", "HTMLCollection", "CustomElementRegistry", "ElementInternals",
+        "MutationObserver", "MutationRecord", "AbortController", "AbortSignal", "NodeFilter",
+        "DOMException", "DOMImplementation", "DOMParser", "DOMStringMap", "DocumentType",
+        "CDATASection", "ProcessingInstruction", "TreeWalker", "NodeIterator", "Selection",
+        "HTMLDocument", "XMLDocument", "SVGElement", "MathMLElement",
+        // Events & Messaging
+        "ErrorEvent", "MessageEvent", "CloseEvent", "MessageChannel", "MessagePort",
+        "WebSocket", "EventSource",
+        // CSSOM, Geometry, Observers, Canvas & Animations
+        "CSSStyleDeclaration", "StyleSheet", "CSSRule", "CSSStyleRule", "CSSStyleSheet",
+        "StyleSheetList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly",
+        "DOMMatrix", "DOMMatrixReadOnly", "IntersectionObserver", "IntersectionObserverEntry",
+        "ResizeObserver", "ResizeObserverEntry", "ResizeObserverSize", "AnimationTimeline",
+        "DocumentTimeline", "AnimationEffect", "KeyframeEffect", "Animation",
+        "CSSAnimation", "CSSTransition", "CanvasRenderingContext2D",
+        // WebCrypto, Fetch, Streams, URL, Encoding, Storage, WebAssembly & Collections
+        "Crypto", "SubtleCrypto", "CryptoKey",
+        "Window", "URL", "URLSearchParams", "URLPattern", "Headers", "Request", "Response",
+        "Blob", "File", "FormData", "ReadableStream", "ReadableStreamDefaultReader",
+        "WritableStream", "WritableStreamDefaultWriter", "TransformStream",
+        "TextEncoder", "TextDecoder", "TextEncoderStream", "TextDecoderStream",
+        "Storage", "Module", "Instance", "Memory", "Table",
+        "CustomStateSet", "HighlightRegistry", "History"
+    ]
+    for name in must_have {
+        assert file.has_interface(name)
+    }
+    assert file.find_namespace("WebAssembly").is_some()
+    assert file.find_namespace("CSS").is_some()
+
+    // Verify partial Element merged scrollTo overloads + attachShadow + classList + ChildNode/ParentNode mixins
+    let .Some(el) = file.find_interface("Element") else { assert false }
+    assert el.find_method("attachShadow").is_some()
+    assert el.find_attr("classList").is_some()
+    let scroll_ovs = file.overloads_for("Element", "scrollTo")
+    assert scroll_ovs.len() == 2
+    let eff_el_methods = file.effective_methods("Element")
+    let has_before = for m in eff_el_methods {
+        if m.name == "before" { break true }
+    } else {
+        false
+    }
+    let has_prepend = for m in eff_el_methods {
+        if m.name == "prepend" { break true }
+    } else {
+        false
+    }
+    assert has_before
+    assert has_prepend
+
+    // Verify deep inheritance chains & mixin flattening
+    assert file.inheritance_chain("ShadowRoot") == ["ShadowRoot", "DocumentFragment", "Node", "EventTarget"]
+    assert file.inheritance_chain("HTMLLinkElement") == ["HTMLLinkElement", "HTMLElement", "Element", "Node", "EventTarget"]
+    assert file.inheritance_chain("Text") == ["Text", "CharacterData", "Node", "EventTarget"]
+    assert file.inheritance_chain("CSSAnimation") == ["CSSAnimation", "Animation", "EventTarget"]
+    assert file.inheritance_chain("CSSStyleRule") == ["CSSStyleRule", "CSSRule"]
+    assert file.inheritance_chain("CSSStyleSheet") == ["CSSStyleSheet", "StyleSheet"]
+    assert file.inheritance_chain("DOMMatrix") == ["DOMMatrix", "DOMMatrixReadOnly"]
+    assert file.inheritance_chain("Range") == ["Range", "AbstractRange"]
+    assert file.inheritance_chain("File") == ["File", "Blob"]
+    assert file.is_subtype_of("ShadowRoot", "Node")
+    assert file.is_subtype_of("HTMLSlotElement", "Node")
+    assert file.is_subtype_of("CSSTransition", "EventTarget")
+
+    let sr_attrs = file.effective_attributes("ShadowRoot")
+    let has_active = for a in sr_attrs {
+        if a.name == "activeElement" { break true }
+    } else {
+        false
+    }
+    assert has_active
+
+    // Verify partial dictionary RequestInit merged core + extended fields
+    let req_fields = file.effective_dict_fields("RequestInit")
+    let has_method = for f in req_fields { if f.name == "method" { break true } } else { false }
+    let has_signal = for f in req_fields { if f.name == "signal" { break true } } else { false }
+    assert has_method
+    assert has_signal
+
+    // Verify callback interface NodeFilter & WebAssembly legacy namespace + overloaded instantiate
+    assert file.is_callback_interface("NodeFilter")
+    let .Some(wasm_mod) = file.find_interface("Module") else { assert false }
+    assert wasm_mod.has_ext_attr("LegacyNamespace")
+    let .Some(wasm_ns) = file.find_namespace("WebAssembly") else { assert false }
+    let inst_count: u64 = 0
+    for m in wasm_ns.methods {
+        if m.name == "instantiate" { inst_count += 1 }
+    }
+    assert inst_count == 2
+
+    // Verify FormData, KeyframeEffect, and URLPattern overloads
+    assert file.overloads_for("FormData", "append").len() == 2
+    assert file.overloads_for("FormData", "set").len() == 2
+    let .Some(kf) = file.find_interface("KeyframeEffect") else { assert false }
+    assert kf.constructors.len() == 2
+    let .Some(up) = file.find_interface("URLPattern") else { assert false }
+    assert up.constructors.len() == 2
+
+    // Verify async iterable on ReadableStream
+    let .Some(rs) = file.find_interface("ReadableStream") else { assert false }
+    assert rs.is_async_iterable
+
+    // Verify newly added DOM/XML & Events inheritance chains and CSS.supports overloads
+    assert file.inheritance_chain("CDATASection") == ["CDATASection", "Text", "CharacterData", "Node", "EventTarget"]
+    assert file.inheritance_chain("ProcessingInstruction") == ["ProcessingInstruction", "CharacterData", "Node", "EventTarget"]
+    assert file.inheritance_chain("DocumentType") == ["DocumentType", "Node", "EventTarget"]
+    assert file.inheritance_chain("HTMLDocument") == ["HTMLDocument", "Document", "Node", "EventTarget"]
+    assert file.inheritance_chain("XMLDocument") == ["XMLDocument", "Document", "Node", "EventTarget"]
+    assert file.inheritance_chain("SVGElement") == ["SVGElement", "Element", "Node", "EventTarget"]
+    assert file.inheritance_chain("MathMLElement") == ["MathMLElement", "Element", "Node", "EventTarget"]
+    assert file.inheritance_chain("ErrorEvent") == ["ErrorEvent", "Event"]
+    assert file.inheritance_chain("MessageEvent") == ["MessageEvent", "Event"]
+    assert file.inheritance_chain("CloseEvent") == ["CloseEvent", "Event"]
+    assert file.inheritance_chain("WebSocket") == ["WebSocket", "EventTarget"]
+    assert file.inheritance_chain("EventSource") == ["EventSource", "EventTarget"]
+    let .Some(css_ns) = file.find_namespace("CSS") else { assert false }
+    let css_sup: u64 = 0
+    for m in css_ns.methods {
+        if m.name == "supports" { css_sup += 1 }
+    }
+    assert css_sup == 2
+
+    let stats = compute_codegen_stats(file)
+    assert stats.interface_count == 107
+    assert stats.mixin_count == 10
+    assert stats.namespace_count == 2
+    assert stats.dictionary_count >= 40
+    assert stats.enum_count >= 18
+    assert stats.callback_count == 5
+    assert stats.overload_group_count >= 6
+    assert stats.ce_reactions_count >= 40
+    assert stats.reflect_attr_count >= 20
+    assert stats.put_forwards_count >= 5
+    assert stats.maplike_count == 1
+    assert stats.setlike_count == 1
+    assert stats.host_member_count >= 750
+    assert stats.jit_direct_eligible_count >= 400
+    assert stats.pure_readonly_getter_count >= 200
+}
+
+
+test "live host_bridge_registry builds deterministic metadata from parsed browser specs" {
+    let file = parse_browser_web_specs()?
+    let reg = build_host_bridge_registry(file)
+    assert(reg.interfaces.len() == 107)
+    assert(reg.namespaces.len() == 2)
+    assert(reg.members.len() >= 750)
+    assert(reg.jit_direct_count > 0)
+    assert(reg.pure_readonly_getter_count > 0)
+    let .Some(el) = reg.find_interface("Element") else { assert false }
+    assert(el.parent == .Some("Node"))
+    assert(reg.find_member("Element", "attachShadow").is_some())
+    assert(reg.find_member("Window", "fetch").is_some())
+    assert(reg.find_interface("WebAssembly").is_some())
+    assert(build_host_bridge_registry(file).members.len() == reg.members.len())
+}
+
+test "generate_web_runtime_bindings is deterministic and self-fingerprinting" {
+    let core = parse_core_web_specs()?
+    let browser = parse_browser_web_specs()?
+    let src1 = generate_web_runtime_bindings(core, browser)
+    let src2 = generate_web_runtime_bindings(core, browser)
+    assert src1 == src2
+    assert src1.contains("priv fn webidl_gen_core_host_bridge_registry()")
+    assert src1.contains("priv fn webidl_gen_interface_consts(")
+    assert src1.contains("priv fn webidl_gen_interface_parent(")
+    assert src1.contains("priv fn webidl_gen_ctor_arity(")
+    assert src1.contains("priv fn webidl_gen_has_ctor(")
+    assert src1.contains("priv fn webidl_gen_wire_iface(")
+    assert src1.contains("priv fn webidl_gen_install_protos(")
+    assert src1.contains("priv fn webidl_gen_bind_methods(")
+    assert src1.contains("priv fn webidl_gen_bind_iface_members(")
+    assert src1.contains("priv fn webidl_gen_bind_array_iterable(")
+    assert src1.contains("\"History.pushState\"")
+    assert src1.contains("(\"Element\", \"Node\")")
+    let h = hash_web_runtime_bindings(src1)
+    assert src1.contains("priv const WEBIDL_GEN_FINGERPRINT: u64 = ${h}u64")
+}
+
+test "zero-arg host_bridge_registry parses browser specs and core_host_bridge_registry covers core" {
+    let full = host_bridge_registry()?
+    assert(full.interfaces.len() == 107)
+    assert(full.namespaces.len() == 2)
+    assert(full.find_member("WebSocket", "send").is_some())
+    let core = core_host_bridge_registry()?
+    assert(core.interfaces.len() == 12)
+    assert(core.find_member("Headers", "get").is_some())
+    assert(core.has_member("HTMLElement", "addEventListener"))
+    assert(!core.has_member("Headers", "nonExistentMethod"))
+    let file = parse_core_web_specs()?
+    assert(file.interface_has_member("Element", "addEventListener"))
+    assert(file.interface_tag("Document") == "Document")
+    assert(file.interface_tag("CustomFoo") == "CustomFoo")
+    assert(to_usv_string("hello") == "hello")
+    let sur = ""
+    std.text.push_scalar(mut sur, 0x10F000u32)
+    assert(to_usv_string(sur) == "\u{FFFD}")
+    assert(encode_utf8_usv(sur) == [0xEFu8, 0xBFu8, 0xBDu8])
+}
+
+// ============================================================================
+// Benchmarks (`blood bench pkg/webidl --samples 5`)
+// ============================================================================
+
+pub fn bench_webidl_parse_60_interfaces(mut b: std.perf.Bencher) -> u64 {
+    let src = browser_web_specs()
+    let acc: u64 = 0
+    while b.step() {
+        let .Ok(file) = try parse(src) else { return 0 }
+        acc = acc.wrapping_add(file.interfaces.len())
+    }
+    acc
+}
+
+pub fn bench_webidl_codegen_all(mut b: std.perf.Bencher) -> u64 {
+    let .Ok(file) = try parse_browser_web_specs() else { return 0 }
+    let acc: u64 = 0
+    while b.step() {
+        let code = generate_blood(file, "gen.bench")
+        acc = acc.wrapping_add(code.len())
+    }
+    acc
 }

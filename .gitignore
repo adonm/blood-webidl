@@ -1,3 +1,4 @@
 .blood/
+build/
+build-dev/
 .tmp/
-*.o
