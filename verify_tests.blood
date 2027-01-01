@@ -485,3 +485,380 @@ test "verify.breaks catches webidl stats oracle mutants" (seed: u64) {
     verify.breaks("skip_mixin_stats", p_mixins, .{}).assert_caught()
 }
 
+
+priv fn ext_attrs_invariants(eas: Vec<ExtAttr>) -> bool {
+    for ea in eas { if ea.name().len() == 0 { return false } }
+    true
+}
+
+priv fn type_ref_invariants(model: ResolvedModel, ty: TypeRef) -> bool {
+    match ty {
+        .Primitive(_) => true
+        .Interface(id) => model.interface(id).is_some()
+        .Dictionary(id) => model.dictionary(id).is_some()
+        .Enum(id) => model.enum(id).is_some()
+        .Typedef(id) => model.typedef(id).is_some()
+        .Callback(id) => model.callback(id).is_some()
+        .Sequence(inner) => type_ref_invariants(model, inner)
+        .Record { key, value } => type_ref_invariants(model, key) && type_ref_invariants(model, value)
+        .FrozenArray(inner) => type_ref_invariants(model, inner)
+        .Promise(inner) => type_ref_invariants(model, inner)
+        .Union(members) => {
+            for m in members { if !type_ref_invariants(model, m) { return false } }
+            true
+        }
+        .Nullable(inner) => type_ref_invariants(model, inner)
+        .Annotated { ext_attrs, inner } => ext_attrs_invariants(ext_attrs) && type_ref_invariants(model, inner)
+        .Unknown { name } => name.len() > 0
+    }
+}
+
+priv fn args_invariants(model: ResolvedModel, args: Vec<ResolvedArg>) -> bool {
+    for arg in args {
+        if arg.name().len() == 0 { return false }
+        if !type_ref_invariants(model, arg.ty()) { return false }
+        if !ext_attrs_invariants(arg.ext_attrs()) { return false }
+    }
+    true
+}
+
+priv fn member_kind_matches(kind: MemberKind, m: ResolvedMember) -> bool {
+    match kind {
+        .Attribute => m.kind() == .Attribute
+        .Method => m.kind() == .Method
+        .StaticMethod => m.kind() == .StaticMethod
+        .Constructor => m.kind() == .Constructor
+        .Constant => m.kind() == .Constant
+        .Getter | .Setter => false
+    }
+}
+
+priv fn resolve_invariants(model: ResolvedModel) -> bool {
+    let all_ifaces = model.all_interfaces()
+    if model.interface_count() + model.mixin_count() != all_ifaces.len() { return false }
+    if model.members().len() != model.member_count() { return false }
+    if all_ifaces.len() > 0u64 {
+        for iface in all_ifaces {
+            if iface.id().to_u64() >= all_ifaces.len() { return false }
+            if !ext_attrs_invariants(iface.ext_attrs()) { return false }
+            if iface.parent() is .Some(pid) {
+                let .Some(p) = model.interface(pid) else { return false }
+                if p.is_mixin() { return false }
+                let steps: u64 = 0
+                let cur = pid
+                while steps < all_ifaces.len() + 1u64 {
+                    let .Some(c) = model.interface(cur) else { return false }
+                    if c.parent() is .Some(next) {
+                        if next == iface.id() { return false }
+                        cur = next
+                        steps += 1
+                    } else { break }
+                }
+                if steps >= all_ifaces.len() + 1u64 { return false }
+            }
+            for mid in iface.member_ids() {
+                let .Some(mem) = model.member(mid) else { return false }
+                if mem.id() != mid || mem.owner() != .Interface(iface.id()) { return false }
+                if mem.name().len() == 0 { return false }
+                if !ext_attrs_invariants(mem.ext_attrs()) { return false }
+                if mem.ty() is .Some(ty) && !type_ref_invariants(model, ty) { return false }
+                if !args_invariants(model, mem.args()) { return false }
+            }
+            for mid in iface.attributes() {
+                let .Some(mem) = model.member(mid) else { return false }
+                if !member_kind_matches(.Attribute, mem) { return false }
+            }
+            for mid in iface.methods() {
+                let .Some(mem) = model.member(mid) else { return false }
+                if !member_kind_matches(.Method, mem) && !member_kind_matches(.StaticMethod, mem) { return false }
+            }
+            for mid in iface.constructors() {
+                let .Some(mem) = model.member(mid) else { return false }
+                if !member_kind_matches(.Constructor, mem) { return false }
+            }
+            for mid in iface.constants() {
+                let .Some(mem) = model.member(mid) else { return false }
+                if !member_kind_matches(.Constant, mem) { return false }
+            }
+            for inc in iface.includes() {
+                let .Some(mix) = model.interface(inc) else { return false }
+                if !mix.is_mixin() { return false }
+            }
+            if iface.maplike() is .Some(ml) {
+                if !type_ref_invariants(model, ml.key()) || !type_ref_invariants(model, ml.value()) { return false }
+            }
+            if iface.setlike() is .Some(sl) {
+                if !type_ref_invariants(model, sl.value()) { return false }
+            }
+            for ty in iface.iterable_types() {
+                if !type_ref_invariants(model, ty) { return false }
+            }
+            if !args_invariants(model, iface.async_iterable_args()) { return false }
+        }
+    }
+
+    let dicts = model.dictionaries()
+    for d in dicts {
+        if d.id().to_u64() >= dicts.len() { return false }
+        if !ext_attrs_invariants(d.ext_attrs()) { return false }
+        if d.parent() is .Some(pid) {
+            let .Some(p) = model.dictionary(pid) else { return false }
+            if p.id() == d.id() { return false }
+            let steps: u64 = 0
+            let cur = pid
+            while steps < dicts.len() + 1u64 {
+                let .Some(c) = model.dictionary(cur) else { return false }
+                if c.parent() is .Some(next) {
+                    if next == d.id() { return false }
+                    cur = next
+                    steps += 1
+                } else { break }
+            }
+            if steps >= dicts.len() + 1u64 { return false }
+        }
+        for f in d.fields() {
+            if f.name().len() == 0 { return false }
+            if !type_ref_invariants(model, f.ty()) { return false }
+            if !ext_attrs_invariants(f.ext_attrs()) { return false }
+        }
+    }
+
+    let enums = model.enums()
+    for e in enums {
+        if e.id().to_u64() >= enums.len() { return false }
+        if e.name().len() == 0 { return false }
+        if !ext_attrs_invariants(e.ext_attrs()) { return false }
+    }
+
+    let typedefs = model.typedefs()
+    for td in typedefs {
+        if td.id().to_u64() >= typedefs.len() { return false }
+        if !type_ref_invariants(model, td.target()) { return false }
+        if !ext_attrs_invariants(td.ext_attrs()) { return false }
+    }
+
+    let callbacks = model.callbacks()
+    for cb in callbacks {
+        if cb.id().to_u64() >= callbacks.len() { return false }
+        if !type_ref_invariants(model, cb.return_type()) { return false }
+        if !args_invariants(model, cb.args()) { return false }
+        if !ext_attrs_invariants(cb.ext_attrs()) { return false }
+    }
+
+    let namespaces = model.namespaces()
+    for ns in namespaces {
+        if ns.id().to_u64() >= namespaces.len() { return false }
+        if !ext_attrs_invariants(ns.ext_attrs()) { return false }
+        let all_ids = ns.attributes().len() + ns.methods().len() + ns.constants().len()
+        if model.namespace_members(ns.id()).len() != all_ids { return false }
+        for mid in ns.attributes() {
+            let .Some(mem) = model.member(mid) else { return false }
+            if mem.kind() != .Attribute || mem.owner() != .Namespace(ns.id()) { return false }
+        }
+    }
+
+    let members = model.members()
+    for i in 0..members.len() {
+        let mem = members[i]
+        if mem.id().raw().to_u64() != i { return false }
+        if mem.kind() == .Getter || mem.kind() == .Setter { return false }
+    }
+
+    for inc in model.includes() {
+        let .Some(tgt) = model.interface(inc.target()) else { return false }
+        let .Some(mix) = model.interface(inc.mixin()) else { return false }
+        if tgt.is_mixin() || !mix.is_mixin() { return false }
+        if !tgt.includes().contains(inc.mixin()) { return false }
+    }
+    true
+}
+
+priv fn resolve_draft_ok(src: str) -> bool {
+    let file = match try parse(src) {
+        .Ok(f) => f
+        .Err(_) => return false
+    }
+    let model = match try file.resolve() {
+        .Ok(m) => m
+        .Err(_) => return false
+    }
+    if model.interface_count() != file.interfaces.len() { return false }
+    if model.mixin_count() != file.mixins.len() { return false }
+    if model.dictionary_count() != file.dictionaries.len() { return false }
+    if model.enum_count() != file.enums.len() { return false }
+    if model.typedef_count() != file.typedefs.len() { return false }
+    if model.callback_count() != file.callbacks.len() { return false }
+    if model.namespace_count() != file.namespaces.len() { return false }
+    resolve_invariants(model)
+}
+
+test "pbt webidl resolve invariants on structured generated specs" (seed: u64) {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Always, "resolved_spec_invariants")
+    rt.expect(.Sometimes, "resolved_has_dictionaries")
+    rt.expect(.Sometimes, "resolved_has_enums")
+    rt.expect(.Sometimes, "resolved_has_typedefs")
+    rt.expect(.Sometimes, "resolved_has_callbacks")
+    rt.expect(.Sometimes, "resolved_has_namespaces")
+    rt.expect(.Sometimes, "resolved_has_ext_attrs")
+    rt.expect(.Sometimes, "resolved_has_maplike")
+    rt.expect(.Sometimes, "resolved_has_setlike")
+    let opts: verify.TrialOptions = .{
+        name: "webidl_resolve_structured", seed, trials: 16u64, shrink_replays: 64u64,
+    }
+    verify.property(opts) { mut t =>
+        let d = gen_draft(mut t)
+        let src = "${d.src}\ninterface DOMTokenList {};\n"
+        let ok = resolve_draft_ok(src)
+        let m = d.model
+        let parsed = match try parse(src) {
+            .Ok(f) => match try f.resolve() { .Ok(model) => model, .Err(_) => return false }
+            .Err(_) => return false
+        }
+        let _ = rt.always("resolved_spec_invariants", ok)
+        let _ = rt.sometimes("resolved_has_dictionaries", parsed.dictionary_count() > 0)
+        let _ = rt.sometimes("resolved_has_enums", parsed.enum_count() > 0)
+        let _ = rt.sometimes("resolved_has_typedefs", parsed.typedef_count() > 0)
+        let _ = rt.sometimes("resolved_has_callbacks", parsed.callback_count() > 0)
+        let _ = rt.sometimes("resolved_has_namespaces", parsed.namespace_count() > 0)
+        let _ = rt.sometimes("resolved_has_ext_attrs", m.reflect_attr || m.put_forwards_present || m.ce_reactions > 0)
+        let _ = rt.sometimes("resolved_has_maplike", m.maplike_present)
+        let _ = rt.sometimes("resolved_has_setlike", m.setlike_present)
+        ok
+    }
+    rt.assert_all()
+}
+
+test "pbt webidl parse and resolve never trap on arbitrary input" (seed: u64) {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Always, "parse_resolve_total")
+    rt.expect(.Sometimes, "parse_ok")
+    rt.expect(.Sometimes, "parse_err")
+    rt.expect(.Sometimes, "resolve_ok")
+    rt.expect(.Sometimes, "resolve_err")
+    let opts: verify.TrialOptions = .{
+        name: "webidl_parse_resolve_fuzz", seed, trials: 40u64, shrink_replays: 64u64,
+    }
+    verify.property(opts) { mut t =>
+        let src = if t.pick(4u64) == 0u64 {
+            "interface Fuzz { attribute Missing x; };"
+        } else { gen_fuzz_src(mut t) }
+        let ok = match try parse(src) {
+            .Ok(file) => {
+                let _ = rt.sometimes("parse_ok", true)
+                match try file.resolve() {
+                    .Ok(model) => {
+                        let _ = rt.sometimes("resolve_ok", true)
+                        resolve_invariants(model)
+                    }
+                    .Err(e) => {
+                        let _ = rt.sometimes("resolve_err", true)
+                        ResolveError.message(e).len() > 0u64
+                    }
+                }
+            }
+            .Err(e) => {
+                let _ = rt.sometimes("parse_err", true)
+                match e {
+                    .ParseError { message, line, col } =>
+                        message.len() > 0u64 && line >= 1u64 && col >= 1u64
+                            && line <= src.len() + 1u64 && col <= src.len() + 1u64
+                }
+            }
+        }
+        let _ = rt.always("parse_resolve_total", ok)
+        ok
+    }
+    rt.assert_all()
+}
+
+test "pbt webidl CodegenOptions validation invariants" (seed: u64) {
+    let rt = verify.ReachTracker.new()
+    rt.expect(.Always, "options_validation_total")
+    rt.expect(.Sometimes, "options_accepted")
+    rt.expect(.Sometimes, "options_rejected")
+    rt.expect(.Sometimes, "options_js_rejected")
+    let opts: verify.TrialOptions = .{
+        name: "webidl_options_validation", seed, trials: 32u64, shrink_replays: 64u64,
+    }
+    verify.property(opts) { mut t =>
+        let valid: [str; 3] = ["app", "app.gen", "web_runtime"]
+        let invalid: [str; 6] = ["", "1bad", "bad name", "a..b", "a.", ".a"]
+        let target = if t.bool() { valid[t.pick(3u64)].clone() } else { invalid[t.pick(6u64)].clone() }
+        let js = if t.bool() { valid[t.pick(3u64)].clone() } else { invalid[t.pick(6u64)].clone() }
+        let ok = match try CodegenOptions.parse(target) {
+            .Ok(base) => {
+                let _ = rt.sometimes("options_accepted", true)
+                let same = match try CodegenOptions.parse(target) { .Ok(again) => again == base, .Err(_) => false }
+                let valid_js = match try base.with_js_namespace(js) {
+                    .Ok(o) => o.target_namespace() == target && o.js_namespace() == js
+                    .Err(e) => {
+                        let _ = rt.sometimes("options_js_rejected", true)
+                        OptionsError.message(e).len() > 0u64
+                    }
+                }
+                same && valid_js
+            }
+            .Err(e) => {
+                let _ = rt.sometimes("options_rejected", true)
+                OptionsError.message(e).len() > 0u64
+            }
+        }
+        let _ = rt.always("options_validation_total", ok)
+        ok
+    }
+    rt.assert_all()
+}
+
+test "verify.breaks catches webidl resolve and options validation mutants" (seed: u64) {
+    let p_resolve = verify.check(
+        .{ name: "webidl_mutant_resolve_invalid", seed, trials: 8u64, shrink_replays: 16u64 },
+    ) { mut t =>
+        let bad: [str; 6] = [
+            "interface A { attribute Missing x; };",
+            "interface A {}; interface A {};",
+            "interface A : B {}; interface B : A {};",
+            "dictionary A : B {}; dictionary B : A {};",
+            "typedef A B; typedef B A;",
+            "interface A {}; A includes Missing;",
+        ]
+        let src = bad[t.pick(6u64)].clone()
+        match try parse(src) {
+            .Ok(file) => match try file.resolve() {
+                .Ok(_) => true
+                .Err(_) => false
+            }
+            .Err(_) => false
+        }
+    }
+    verify.breaks("resolve_accepts_invalid", p_resolve, .{}).assert_caught()
+
+    let p_opts = verify.check(
+        .{ name: "webidl_mutant_options_invalid", seed, trials: 8u64, shrink_replays: 16u64 },
+    ) { mut t =>
+        let bad: [str; 5] = ["", "1bad", "bad name", "a..b", "a."]
+        let src = bad[t.pick(5u64)].clone()
+        match try CodegenOptions.parse(src) {
+            .Ok(_) => true
+            .Err(_) => false
+        }
+    }
+    verify.breaks("options_accepts_invalid_namespace", p_opts, .{}).assert_caught()
+
+    let p_conflict = verify.check(
+        .{ name: "webidl_mutant_options_conflict", seed, trials: 8u64, shrink_replays: 16u64 },
+    ) { mut t =>
+        let _ = t
+        match try CodegenOptions.parse("app") {
+            .Ok(base) => match try base.with_metadata_only(true) {
+                .Ok(meta) => match try meta.with_emit_native_router(true) {
+                    .Ok(_) => true
+                    .Err(_) => false
+                }
+                .Err(_) => false
+            }
+            .Err(_) => false
+        }
+    }
+    verify.breaks("options_accepts_conflicting_flags", p_conflict, .{}).assert_caught()
+}

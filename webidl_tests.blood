@@ -223,11 +223,14 @@ test "merges partial interface declared before base and handles partial mixin an
     assert opts.fields.len() == 2 && opts.fields[1].default_value == .Some("42")
 
     assert_contains_all(generate_blood(file, "app.gen"), ["\"ping\"", "\"pong\""])
-    let custom = generate_blood_with_options(file, CodegenOptions {
-        target_namespace: "custom.bindings", js_namespace: "runtime.web_js",
-        use_host_value: true, emit_installers: true, emit_native_router: true,
-        reentrant_coercions: true, host_type: "TestHost",
-    })
+    let custom_opts = CodegenOptions.parse("custom.bindings")?
+        .with_js_namespace("runtime.web_js")?
+        .with_use_host_value(true)?
+        .with_emit_installers(true)?
+        .with_emit_native_router(true)?
+        .with_reentrant_coercions(true)?
+        .with_host_type("TestHost")?
+    let custom = generate_blood_with_options(file, custom_opts)
     assert_contains_all(custom, [
         "namespace custom.bindings", "pub const HOST_KIND_NODE: runtime.web_js.HostKind",
         "pub fn to_dom_string_vm(mut vm: runtime.web_js.Vm, mut host: TestHost",
@@ -393,10 +396,11 @@ test "resolves typedef chains, inheritance chains, subtype checks, and sorted di
 
 test "supports constant_prefix, native_id_overrides, metadata_only, and deterministic output" {
     let file = parse_core_web_specs()?
-    let opts = CodegenOptions {
-        target_namespace: "web_runtime", native_id_base: 6000, constant_prefix: "WIDL_",
-        native_id_overrides: [("EventTarget#ctor", 9001u32)], metadata_only: true,
-    }
+    let opts = CodegenOptions.parse("web_runtime")?
+        .with_native_id_base(6000)?
+        .with_constant_prefix("WIDL_")?
+        .with_native_id_overrides([("EventTarget#ctor", 9001u32)])?
+        .with_metadata_only(true)?
     let code1 = generate_blood_with_options(file, opts)
     assert code1 == generate_blood_with_options(file, opts)
     assert_contains_all(code1, [

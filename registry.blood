@@ -16,6 +16,11 @@ pub struct HostMemberInfo {
     pub pure_readonly_getter: bool = false
 }
 
+/// Typed view of a host member kind.
+pub fn HostMemberInfo.member_kind(m: HostMemberInfo) -> Option<MemberKind> {
+    MemberKind.from_host_str(m.kind)
+}
+
 @derive(Eq, Show)
 pub struct HostInterfaceInfo {
     pub name: str
