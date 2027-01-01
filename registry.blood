@@ -68,10 +68,14 @@ priv fn registry_all_args_jit_simple(args: Vec<IdlArg>) -> bool {
     true
 }
 
+@derive(Copy, Eq)
+priv enum RegistryScope { Interface, Namespace }
+
 priv fn push_attr_members(
-    owner: str, eff_attrs: Vec<IdlAttr>, is_ns: bool,
+    owner: str, eff_attrs: Vec<IdlAttr>, scope: RegistryScope,
     mut next_id: u32, mut members: Vec<HostMemberInfo>,
 ) -> Vec<str> {
+    let is_ns = scope is .Namespace
     let names: Vec<str> = []
     for a in eff_attrs {
         if names.contains(a.name) { continue }
@@ -96,9 +100,10 @@ priv fn push_attr_members(
 }
 
 priv fn push_method_members(
-    owner: str, eff_methods: Vec<IdlMethod>, is_ns: bool,
+    owner: str, eff_methods: Vec<IdlMethod>, scope: RegistryScope,
     mut next_id: u32, mut members: Vec<HostMemberInfo>,
 ) -> Vec<str> {
+    let is_ns = scope is .Namespace
     let names: Vec<str> = []
     for m in eff_methods {
         if names.contains(m.name) { continue }
@@ -135,8 +140,8 @@ priv fn build_interface_info(
         })
         next_id += 1
     }
-    let attributes = push_attr_members(iface.name, file.effective_attributes(iface.name), false, mut next_id, mut members)
-    let methods = push_method_members(iface.name, file.effective_methods(iface.name), false, mut next_id, mut members)
+    let attributes = push_attr_members(iface.name, file.effective_attributes(iface.name), .Interface, mut next_id, mut members)
+    let methods = push_method_members(iface.name, file.effective_methods(iface.name), .Interface, mut next_id, mut members)
     let constants = collect_const_names(file.effective_constants(iface.name))
     HostInterfaceInfo {
         name: iface.name.clone(), parent: iface.parent.clone(),
@@ -158,8 +163,8 @@ pub fn build_host_bridge_registry_from(file: IdlFile, native_id_base: u32) -> Ho
         interfaces.push(build_interface_info(file, iface, mut next_id, mut members))
     }
     for ns in file.namespaces {
-        let attributes = push_attr_members(ns.name, ns.attributes, true, mut next_id, mut members)
-        let methods = push_method_members(ns.name, ns.methods, true, mut next_id, mut members)
+        let attributes = push_attr_members(ns.name, ns.attributes, .Namespace, mut next_id, mut members)
+        let methods = push_method_members(ns.name, ns.methods, .Namespace, mut next_id, mut members)
         let constants = collect_const_names(ns.constants)
         namespaces.push(HostInterfaceInfo {
             name: ns.name.clone(), inheritance_chain: [ns.name.clone()],

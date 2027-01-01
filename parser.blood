@@ -667,14 +667,17 @@ priv fn consume_digits(source: str, mut lx: Lexer) {
     while lx.pos < n && std.text.is_ascii_digit(source.byte(lx.pos)) { lx_step(mut lx, 1) }
 }
 
-priv fn lex_exponent(source: str, mut lx: Lexer, req: bool, sl: u64, sc: u64) fails { Error } {
+@derive(Copy, Eq)
+priv enum ExponentRequirement { Required, Optional }
+
+priv fn lex_exponent(source: str, mut lx: Lexer, mode: ExponentRequirement, sl: u64, sc: u64) fails { Error } {
     let n = source.len()
     if lx.pos < n && (source.byte(lx.pos) == 'e' || source.byte(lx.pos) == 'E') {
         lx_step(mut lx, 1)
         if lx.pos < n && (source.byte(lx.pos) == '+' || source.byte(lx.pos) == '-') { lx_step(mut lx, 1) }
         let exp_start = lx.pos
         consume_digits(source, mut lx)
-        if req && lx.pos == exp_start { fail parse_err("invalid numeric exponent", sl, sc) }
+        if mode is .Required && lx.pos == exp_start { fail parse_err("invalid numeric exponent", sl, sc) }
     }
 }
 
@@ -692,7 +695,7 @@ priv fn lex_number(source: str, mut lx: Lexer, sl: u64, sc: u64) -> Token fails 
             lx_step(mut lx, 1)
             consume_digits(source, mut lx)
         }
-        lex_exponent(source, mut lx, true, sl, sc)?
+        lex_exponent(source, mut lx, .Required, sl, sc)?
     }
     let sv: view str = source[start..lx.pos]
     Token { kind: .Number, text: sv.to_owned(), line: sl, col: sc }
@@ -708,7 +711,7 @@ priv fn lex_dot(source: str, mut lx: Lexer, sl: u64, sc: u64) -> Token fails { E
         let start = lx.pos
         lx_step(mut lx, 1)
         consume_digits(source, mut lx)
-        lex_exponent(source, mut lx, false, sl, sc)?
+        lex_exponent(source, mut lx, .Optional, sl, sc)?
         let sv: view str = source[start..lx.pos]
         return Token { kind: .Number, text: sv.to_owned(), line: sl, col: sc }
     }
@@ -845,13 +848,16 @@ priv fn parse_balanced_parens_text(mut p: Parser) -> str fails { Error } {
     out.to_str() ?? ""
 }
 
-priv fn parse_ext_attr_atom(mut p: Parser, allow_star: bool, minus_err: str, value_err: str) -> str fails { Error } {
+@derive(Copy, Eq)
+priv enum ExtAttrAtomMode { ForbidStar, AllowStar }
+
+priv fn parse_ext_attr_atom(mut p: Parser, mode: ExtAttrAtomMode, minus_err: str, value_err: str) -> str fails { Error } {
     let tok = peek(p)
     if tok.kind == .Minus {
         let _ = advance(mut p)
         return "-${expect_kind(mut p, .Number, minus_err)?.text}"
     }
-    if tok.kind == .Ident || tok.kind == .StrLit || tok.kind == .Number || (allow_star && tok.kind == .Star) {
+    if tok.kind == .Ident || tok.kind == .StrLit || tok.kind == .Number || (mode is .AllowStar && tok.kind == .Star) {
         return advance(mut p).text
     }
     fail fail_here(p, value_err)
@@ -865,7 +871,7 @@ priv fn parse_ext_attr_rhs(mut p: Parser, name: str, mut values: Vec<str>) -> st
         loop (more: bool = true) {
             if !more { break }
             let item = parse_ext_attr_atom(
-                mut p, true,
+                mut p, .AllowStar,
                 "number after '-' in extended attribute list",
                 "expected identifier in extended attribute list",
             )?
@@ -877,7 +883,7 @@ priv fn parse_ext_attr_rhs(mut p: Parser, name: str, mut values: Vec<str>) -> st
         return std.text.join(parts, ", ")
     }
     let rhs = parse_ext_attr_atom(
-        mut p, false,
+        mut p, .ForbidStar,
         "number after '-' in extended attribute '$name'",
         "expected value after '=' in extended attribute '$name'",
     )?
@@ -1125,19 +1131,30 @@ priv fn parse_interface_member(mut p: Parser, mut iface: IdlInterface, iface_nam
     parse_interface_qualified_member(mut p, mut iface, move member_ext)?
 }
 
-priv fn parse_optional_parent(mut p: Parser, disallow: bool, disallow_err: str, kind_label: str) -> Option<str> fails { Error } {
+@derive(Copy, Eq)
+priv enum InheritanceRule { Allow, Forbid }
+
+priv fn parse_optional_parent(mut p: Parser, rule: InheritanceRule, disallow_err: str, kind_label: str) -> Option<str> fails { Error } {
     if !eat_kind(mut p, .Colon) { return .None }
-    if disallow { fail fail_here(p, disallow_err) }
+    if rule is .Forbid { fail fail_here(p, disallow_err) }
     .Some(expect_ident(mut p, "parent $kind_label name")?)
 }
 
+@derive(Copy, Eq)
+priv struct InterfaceForm {
+    partial: bool = false
+    mixin: bool = false
+    callback: bool = false
+}
+
 priv fn parse_interface(
-    mut p: Parser, is_partial: bool, is_mixin: bool, is_callback: bool, move ext_attrs: Vec<IdlExtAttr>
+    mut p: Parser, form: InterfaceForm, move ext_attrs: Vec<IdlExtAttr>
 ) -> IdlInterface fails { Error } {
     let name = expect_ident(mut p, "interface name")?
-    let parent = parse_optional_parent(mut p, is_partial || is_mixin, "partial interface or mixin cannot declare inheritance", "interface")?
+    let inheritance: InheritanceRule = if form.partial || form.mixin { .Forbid } else { .Allow }
+    let parent = parse_optional_parent(mut p, inheritance, "partial interface or mixin cannot declare inheritance", "interface")?
     let _ = expect_kind(mut p, .LBrace, "'{'")?
-    let iface = IdlInterface { name: name.clone(), parent, is_partial, is_mixin, is_callback, ext_attrs: move ext_attrs }
+    let iface = IdlInterface { name: name.clone(), parent, is_partial: form.partial, is_mixin: form.mixin, is_callback: form.callback, ext_attrs: move ext_attrs }
     while !at_kind(p, .RBrace) {
         if at_eof(p) { fail fail_here(p, "unterminated interface '$name'") }
         parse_interface_member(mut p, mut iface, name)?
@@ -1147,9 +1164,14 @@ priv fn parse_interface(
     iface
 }
 
-priv fn parse_dictionary(mut p: Parser, is_partial: bool, move ext_attrs: Vec<IdlExtAttr>) -> IdlDictionary fails { Error } {
+@derive(Copy, Eq)
+priv enum Partiality { Full, Partial }
+
+priv fn parse_dictionary(mut p: Parser, partiality: Partiality, move ext_attrs: Vec<IdlExtAttr>) -> IdlDictionary fails { Error } {
+    let is_partial = partiality is .Partial
     let name = expect_ident(mut p, "dictionary name")?
-    let parent = parse_optional_parent(mut p, is_partial, "partial dictionary cannot declare inheritance", "dictionary")?
+    let inheritance: InheritanceRule = if is_partial { .Forbid } else { .Allow }
+    let parent = parse_optional_parent(mut p, inheritance, "partial dictionary cannot declare inheritance", "dictionary")?
     let _ = expect_kind(mut p, .LBrace, "'{'")?
     let fields: Vec<IdlDictField> = []
     while !at_kind(p, .RBrace) {
@@ -1187,7 +1209,8 @@ priv fn parse_enum(mut p: Parser, move ext_attrs: Vec<IdlExtAttr>) -> IdlEnum fa
     IdlEnum { name, values, ext_attrs: move ext_attrs }
 }
 
-priv fn parse_namespace(mut p: Parser, is_partial: bool, move ext_attrs: Vec<IdlExtAttr>) -> IdlNamespace fails { Error } {
+priv fn parse_namespace(mut p: Parser, partiality: Partiality, move ext_attrs: Vec<IdlExtAttr>) -> IdlNamespace fails { Error } {
+    let is_partial = partiality is .Partial
     let name = expect_ident(mut p, "namespace name")?
     let _ = expect_kind(mut p, .LBrace, "'{'")?
     let ns = IdlNamespace { name: name.clone(), is_partial, ext_attrs: move ext_attrs }
@@ -1289,32 +1312,33 @@ priv struct ParseState {
 }
 
 priv fn parse_partial_capable_def(
-    mut p: Parser, mut st: ParseState, is_partial: bool, move ext_attrs: Vec<IdlExtAttr>
+    mut p: Parser, mut st: ParseState, partiality: Partiality, move ext_attrs: Vec<IdlExtAttr>
 ) fails { Error } {
+    let is_partial = partiality is .Partial
     if eat_ident(mut p, "interface") {
         if eat_ident(mut p, "mixin") {
-            st.raw_mixins.push(parse_interface(mut p, is_partial, true, false, move ext_attrs)?)
+            st.raw_mixins.push(parse_interface(mut p, InterfaceForm { partial: is_partial, mixin: true }, move ext_attrs)?)
         } else {
-            st.raw_interfaces.push(parse_interface(mut p, is_partial, false, false, move ext_attrs)?)
+            st.raw_interfaces.push(parse_interface(mut p, InterfaceForm { partial: is_partial }, move ext_attrs)?)
         }
         return
     }
-    if eat_ident(mut p, "dictionary") { st.raw_dicts.push(parse_dictionary(mut p, is_partial, move ext_attrs)?); return }
-    if eat_ident(mut p, "namespace") { st.raw_namespaces.push(parse_namespace(mut p, is_partial, move ext_attrs)?); return }
+    if eat_ident(mut p, "dictionary") { st.raw_dicts.push(parse_dictionary(mut p, partiality, move ext_attrs)?); return }
+    if eat_ident(mut p, "namespace") { st.raw_namespaces.push(parse_namespace(mut p, partiality, move ext_attrs)?); return }
     fail fail_here(p, "expected 'interface', 'dictionary', or 'namespace' after 'partial'")
 }
 
 priv fn parse_top_level_def(mut p: Parser, mut st: ParseState) fails { Error } {
     let ext_attrs = parse_ext_attrs(mut p)?
     if at_eof(p) { fail fail_here(p, "dangling extended attributes before end of input") }
-    if eat_ident(mut p, "partial") { parse_partial_capable_def(mut p, mut st, true, move ext_attrs)?; return }
+    if eat_ident(mut p, "partial") { parse_partial_capable_def(mut p, mut st, .Partial, move ext_attrs)?; return }
     if at_ident(p, "interface") || at_ident(p, "dictionary") || at_ident(p, "namespace") {
-        parse_partial_capable_def(mut p, mut st, false, move ext_attrs)?
+        parse_partial_capable_def(mut p, mut st, .Full, move ext_attrs)?
         return
     }
     if eat_ident(mut p, "callback") {
         if eat_ident(mut p, "interface") {
-            st.raw_interfaces.push(parse_interface(mut p, false, false, true, move ext_attrs)?)
+            st.raw_interfaces.push(parse_interface(mut p, InterfaceForm { callback: true }, move ext_attrs)?)
             return
         }
         let cb_name = expect_ident(mut p, "callback name")?

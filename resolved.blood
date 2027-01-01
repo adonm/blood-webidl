@@ -1198,10 +1198,14 @@ priv fn resolve_methods(
     out
 }
 
+@derive(Copy, Eq)
+priv enum InterfaceRole { Interface, Mixin }
+
 priv fn resolve_interface(
-    file: IdlFile, iface: IdlInterface, id: InterfaceId, is_mixin: bool,
+    file: IdlFile, iface: IdlInterface, id: InterfaceId, role: InterfaceRole,
     mut next_member: u32, mut members: Vec<ResolvedMember>,
 ) -> ResolvedInterface fails { ResolveError } {
+    let is_mixin = role is .Mixin
     let parent: Option<InterfaceId> = .None
     if iface.parent is .Some(pname) {
         let found = find_interface_id_in_file(file, pname)
@@ -1458,12 +1462,12 @@ pub fn IdlFile.resolve(file: IdlFile) -> ResolvedModel fails { ResolveError } {
     let interfaces: Vec<ResolvedInterface> = []
     for i in 0..file.interfaces.len() {
         let id = InterfaceId { value: i.to_u32() }
-        interfaces.push(resolve_interface(file, file.interfaces[i].clone(), id, false, mut next_member, mut members)?)
+        interfaces.push(resolve_interface(file, file.interfaces[i].clone(), id, .Interface, mut next_member, mut members)?)
     }
     let mixin_off = file.interfaces.len().to_u32()
     for i in 0..file.mixins.len() {
         let id = InterfaceId { value: mixin_off + i.to_u32() }
-        interfaces.push(resolve_interface(file, file.mixins[i].clone(), id, true, mut next_member, mut members)?)
+        interfaces.push(resolve_interface(file, file.mixins[i].clone(), id, .Mixin, mut next_member, mut members)?)
     }
     let dictionaries: Vec<ResolvedDictionary> = []
     for i in 0..file.dictionaries.len() {

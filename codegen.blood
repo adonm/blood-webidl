@@ -48,6 +48,21 @@ priv struct OverrideEntry {
     priv id: u32 = 0
 }
 
+/// Typed on/off state for codegen feature switches.
+@derive(Copy, Eq, Show)
+pub enum FeatureState { Disabled, Enabled }
+
+/// Named feature switches accepted by `CodegenOptions.with_feature_flags`.
+@derive(Copy, Eq, Show)
+pub struct CodegenFeatureFlags {
+    pub metadata_only: bool = false
+    pub use_host_value: bool = false
+    pub emit_installers: bool = false
+    pub emit_native_router: bool = false
+    pub reentrant_coercions: bool = false
+    pub emit_host_kind_consts: bool = true
+}
+
 /// Failure to construct or update a valid `CodegenOptions`.
 @derive(Copy, Eq, Show)
 pub enum OptionsError {
@@ -385,8 +400,22 @@ pub fn CodegenOptions.with_host_kinds(o: CodegenOptions, node: u8, style: u8, cl
     next
 }
 
-pub fn CodegenOptions.with_emit_host_kind_consts(o: CodegenOptions, enabled: bool) -> CodegenOptions fails { OptionsError } {
-    let next = CodegenOptions { emit_host_kind_consts: enabled, ..o }
+pub fn CodegenOptions.with_emit_host_kind_consts(o: CodegenOptions, state: FeatureState) -> CodegenOptions fails { OptionsError } {
+    let next = CodegenOptions { emit_host_kind_consts: state is .Enabled, ..o }
+    validate_options(next)?
+    next
+}
+
+pub fn CodegenOptions.with_feature_flags(o: CodegenOptions, flags: CodegenFeatureFlags) -> CodegenOptions fails { OptionsError } {
+    let next = CodegenOptions {
+        metadata_only: flags.metadata_only,
+        use_host_value: flags.use_host_value,
+        emit_installers: flags.emit_installers,
+        emit_native_router: flags.emit_native_router,
+        reentrant_coercions: flags.reentrant_coercions,
+        emit_host_kind_consts: flags.emit_host_kind_consts,
+        ..o,
+    }
     validate_options(next)?
     next
 }
@@ -490,11 +519,13 @@ priv fn emit_decl_descriptors(mut out: std.bytes.Bytes, reg: HostBridgeRegistry)
     out.push_str("pub struct InterfaceDescriptor {\n    pub name: str\n    pub parent: Option<str> = .None\n    pub has_constructor: bool = false\n    pub to_string_tag: str = \"\"\n    pub attributes: Vec<str> = []\n    pub methods: Vec<str> = []\n}\n\npub struct PrototypeRegistration {\n    pub name: str\n    pub parent: Option<str> = .None\n    pub has_constructor: bool = false\n}\n\npub fn all_descriptors() -> Vec<InterfaceDescriptor> {\n    [\n")
     for iface in reg.interfaces {
         let n = escape_blood_str(iface.name)
-        out.push_str("        InterfaceDescriptor { name: \"$n\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${rt_bool(iface.has_constructor)}, to_string_tag: \"$n\", attributes: ${rt_str_vec(iface.attributes)}, methods: ${rt_str_vec(iface.methods)} },\n")
+        let has_ctor = if iface.has_constructor { "true" } else { "false" }
+        out.push_str("        InterfaceDescriptor { name: \"$n\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${has_ctor}, to_string_tag: \"$n\", attributes: ${rt_str_vec(iface.attributes)}, methods: ${rt_str_vec(iface.methods)} },\n")
     }
     out.push_str("    ]\n}\n\npub fn all_prototype_registrations() -> Vec<PrototypeRegistration> {\n    [\n")
     for iface in reg.interfaces {
-        out.push_str("        PrototypeRegistration { name: \"${escape_blood_str(iface.name)}\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${rt_bool(iface.has_constructor)} },\n")
+        let has_ctor = if iface.has_constructor { "true" } else { "false" }
+        out.push_str("        PrototypeRegistration { name: \"${escape_blood_str(iface.name)}\", parent: ${rt_opt_str(iface.parent)}, has_constructor: ${has_ctor} },\n")
     }
     out.push_str("    ]\n}\n")
 }

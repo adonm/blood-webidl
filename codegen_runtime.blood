@@ -21,7 +21,6 @@ pub fn hash_web_runtime_bindings(src: str) -> u64 {
     std.hash.xxh64(norm.view_of(), WEBIDL_GEN_HASH_SEED)
 }
 
-priv fn rt_bool(b: bool) -> str { if b { "true" } else { "false" } }
 priv fn rt_str_lit(s: str) -> str { "\"${escape_blood_str(s)}\"" }
 
 priv fn rt_str_vec(items: Vec<str>) -> str {
@@ -56,12 +55,17 @@ priv fn rt_min_required_args(methods: Vec<IdlMethod>, filter_name: Option<str>) 
 priv fn rt_emit_core_registry_fn(mut out: std.bytes.Bytes, core_reg: HostBridgeRegistry) {
     out.push_str("priv fn webidl_gen_iface(\n    move name: str, move parent: Option<str>, move inheritance_chain: Vec<str>,\n    has_constructor: bool, constructor_count: u8, is_callback_interface: bool,\n    move attributes: Vec<str>, move methods: Vec<str>, move constants: Vec<str>,\n) -> webidl.HostInterfaceInfo {\n    webidl.HostInterfaceInfo {\n        name, parent, inheritance_chain, has_constructor, constructor_count,\n        is_callback_interface, attributes, methods, constants,\n    }\n}\n\npriv fn webidl_gen_member(\n    native_id: u32, move interface_name: str, move member_name: str, move kind: str,\n    min_args: u8, js_length: u8, is_static: bool, jit_direct_eligible: bool, pure_readonly_getter: bool,\n) -> webidl.HostMemberInfo {\n    webidl.HostMemberInfo {\n        native_id, interface_name, member_name, kind, min_args, js_length,\n        is_static, jit_direct_eligible, pure_readonly_getter,\n    }\n}\n\npriv fn webidl_gen_core_host_bridge_registry() -> webidl.HostBridgeRegistry {\n    let interfaces: Vec<webidl.HostInterfaceInfo> = [\n")
     for iface in core_reg.interfaces {
-        out.push_str("        webidl_gen_iface(${rt_str_lit(iface.name)}, ${rt_opt_str(iface.parent)}, ${rt_str_vec(iface.inheritance_chain)}, ${rt_bool(iface.has_constructor)}, ${iface.constructor_count}u8, ${rt_bool(iface.is_callback_interface)}, ${rt_str_vec(iface.attributes)}, ${rt_str_vec(iface.methods)}, ${rt_str_vec(iface.constants)}),\n")
+        let has_ctor = if iface.has_constructor { "true" } else { "false" }
+        let is_cb = if iface.is_callback_interface { "true" } else { "false" }
+        out.push_str("        webidl_gen_iface(${rt_str_lit(iface.name)}, ${rt_opt_str(iface.parent)}, ${rt_str_vec(iface.inheritance_chain)}, ${has_ctor}, ${iface.constructor_count}u8, ${is_cb}, ${rt_str_vec(iface.attributes)}, ${rt_str_vec(iface.methods)}, ${rt_str_vec(iface.constants)}),\n")
     }
     out.push_str("    ]\n    let members: Vec<webidl.HostMemberInfo> = [\n")
     let member_cells: Vec<str> = []
     for m in core_reg.members {
-        member_cells.push("webidl_gen_member(${m.native_id}u32, ${rt_str_lit(m.interface_name)}, ${rt_str_lit(m.member_name)}, ${rt_str_lit(m.kind)}, ${m.min_args}u8, ${m.js_length}u8, ${rt_bool(m.is_static)}, ${rt_bool(m.jit_direct_eligible)}, ${rt_bool(m.pure_readonly_getter)}),")
+        let is_static = if m.is_static { "true" } else { "false" }
+        let jit = if m.jit_direct_eligible { "true" } else { "false" }
+        let pure_get = if m.pure_readonly_getter { "true" } else { "false" }
+        member_cells.push("webidl_gen_member(${m.native_id}u32, ${rt_str_lit(m.interface_name)}, ${rt_str_lit(m.member_name)}, ${rt_str_lit(m.kind)}, ${m.min_args}u8, ${m.js_length}u8, ${is_static}, ${jit}, ${pure_get}),")
     }
     rt_emit_grid(mut out, member_cells, 2, "        ", " ")
     out.push_str("    ]\n    webidl.HostBridgeRegistry {\n        native_id_base: ${core_reg.native_id_base}u32\n        interfaces\n        namespaces: []\n        members\n        jit_direct_count: ${core_reg.jit_direct_count}u64\n        pure_readonly_getter_count: ${core_reg.pure_readonly_getter_count}u64\n    }\n}\n\n")
