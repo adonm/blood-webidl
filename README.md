@@ -8,7 +8,7 @@ Pure-[Blood](https://github.com/anomalyco/blood) (`caps: []`, zero runtime depen
 - **Semantic resolution helpers** — inheritance chains (`inheritance_chain`, `is_subtype_of`), typedef resolution (`resolve_typedef`), effective attributes/methods/constants/maplike/setlike across mixins and partials, dictionary field inheritance, and overload lookup.
 - **Embedded browser spec registry** — `core_web_specs()` (12 core WHATWG interfaces: `EventTarget`, `Event`, `CustomEvent`, `Node`, `Element`, `HTMLElement`, `Document`, `Window`, `URL`, `URLSearchParams`, `Headers`, `Storage`), `extended_web_specs()`, and combined `browser_web_specs()`, plus compiled `HostBridgeRegistry` metadata with deterministic native IDs.
 - **Blood binding codegen** — deterministic Blood binding generation (`generate_blood`, `generate_blood_with_options`, `generate_web_runtime_bindings`) and codegen statistics (`compute_codegen_stats`).
-- **Capability contract** — `caps: []`, zero runtime dependencies, zero `unsafe`, zero FFI. Targets Blood `0.0.28`.
+- **Capability contract** — `caps: []`, zero runtime dependencies, zero `unsafe`, zero FFI. Targets Blood `0.0.30`.
 
 ## Installation
 
