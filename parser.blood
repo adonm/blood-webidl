@@ -612,11 +612,8 @@ priv fn parse_err(message: str, line: u64, col: u64) -> Error {
     .ParseError { message: message.clone(), line, col }
 }
 
-priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
-priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
-priv fn is_hex_digit(b: u8) -> bool { is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
-priv fn is_ident_start(b: u8) -> bool { is_ascii_alpha(b) || b == '_' }
-priv fn is_ident_continue(b: u8) -> bool { is_ident_start(b) || is_ascii_digit(b) }
+priv fn is_ident_start(b: u8) -> bool { std.text.is_ascii_alpha(b) || b == '_' }
+priv fn is_ident_continue(b: u8) -> bool { is_ident_start(b) || std.text.is_ascii_digit(b) }
 priv fn lx_step(mut lx: Lexer, k: u64) { lx.pos += k; lx.col += k }
 
 priv fn lex_comment(source: str, mut lx: Lexer) fails { Error } {
@@ -667,7 +664,7 @@ priv fn lex_string(source: str, mut lx: Lexer, sl: u64, sc: u64) -> Token fails 
 
 priv fn consume_digits(source: str, mut lx: Lexer) {
     let n = source.len()
-    while lx.pos < n && is_ascii_digit(source.byte(lx.pos)) { lx_step(mut lx, 1) }
+    while lx.pos < n && std.text.is_ascii_digit(source.byte(lx.pos)) { lx_step(mut lx, 1) }
 }
 
 priv fn lex_exponent(source: str, mut lx: Lexer, req: bool, sl: u64, sc: u64) fails { Error } {
@@ -687,11 +684,11 @@ priv fn lex_number(source: str, mut lx: Lexer, sl: u64, sc: u64) -> Token fails 
     if source.byte(lx.pos) == '0' && lx.pos + 1 < n && (source.byte(lx.pos + 1) == 'x' || source.byte(lx.pos + 1) == 'X') {
         lx_step(mut lx, 2)
         let hex_start = lx.pos
-        while lx.pos < n && is_hex_digit(source.byte(lx.pos)) { lx_step(mut lx, 1) }
+        while lx.pos < n && std.text.is_ascii_hexdigit(source.byte(lx.pos)) { lx_step(mut lx, 1) }
         if lx.pos == hex_start { fail parse_err("invalid hexadecimal literal", sl, sc) }
     } else {
         consume_digits(source, mut lx)
-        if lx.pos + 1 < n && source.byte(lx.pos) == '.' && is_ascii_digit(source.byte(lx.pos + 1)) {
+        if lx.pos + 1 < n && source.byte(lx.pos) == '.' && std.text.is_ascii_digit(source.byte(lx.pos + 1)) {
             lx_step(mut lx, 1)
             consume_digits(source, mut lx)
         }
@@ -707,7 +704,7 @@ priv fn lex_dot(source: str, mut lx: Lexer, sl: u64, sc: u64) -> Token fails { E
         lx_step(mut lx, 3)
         return Token { kind: .Ellipsis, text: "...", line: sl, col: sc }
     }
-    if lx.pos + 1 < n && is_ascii_digit(source.byte(lx.pos + 1)) {
+    if lx.pos + 1 < n && std.text.is_ascii_digit(source.byte(lx.pos + 1)) {
         let start = lx.pos
         lx_step(mut lx, 1)
         consume_digits(source, mut lx)
@@ -747,7 +744,7 @@ priv fn tokenize(source: str) -> Vec<Token> fails { Error } {
             tokens.push(Token { kind: .Ident, text: sv.to_owned(), line: sl, col: sc })
             continue
         }
-        if is_ascii_digit(b) { tokens.push(lex_number(source, mut lx, sl, sc)?); continue }
+        if std.text.is_ascii_digit(b) { tokens.push(lex_number(source, mut lx, sl, sc)?); continue }
         if b == '.' { tokens.push(lex_dot(source, mut lx, sl, sc)?); continue }
         if single_byte_punct(b) is .Some(kind) {
             let sv: view str = source[lx.pos..lx.pos + 1]

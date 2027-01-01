@@ -2,9 +2,6 @@ namespace webidl
 
 // Compact Declarative WebIDL Summary & Skeleton Code Generator backed by `HostBridgeRegistry`.
 
-priv fn is_ascii_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
-priv fn is_ascii_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
-
 /// Convert a WebIDL UpperCamelCase / acronym identifier (e.g. `HTMLElement`, `URLSearchParams`)
 /// into Blood `snake_case` (`html_element`, `url_search_params`).
 pub fn to_snake_case(name: str) -> str {
@@ -12,12 +9,12 @@ pub fn to_snake_case(name: str) -> str {
     let n = name.len()
     for i in 0..n {
         let b = name.byte(i)
-        if is_ascii_upper(b) {
+        if std.text.is_ascii_upper(b) {
             if i > 0 {
                 let prev = name.byte(i - 1)
-                let prev_ld = is_ascii_lower(prev) || (prev >= '0' && prev <= '9')
-                let next_l = i + 1 < n && is_ascii_lower(name.byte(i + 1))
-                if prev != '_' && (prev_ld || (is_ascii_upper(prev) && next_l)) { out.push_byte('_') }
+                let prev_ld = std.text.is_ascii_lower(prev) || std.text.is_ascii_digit(prev)
+                let next_l = i + 1 < n && std.text.is_ascii_lower(name.byte(i + 1))
+                if prev != '_' && (prev_ld || (std.text.is_ascii_upper(prev) && next_l)) { out.push_byte('_') }
             }
             out.push_byte(b + 32)
         } else { out.push_byte(b) }
@@ -25,15 +22,7 @@ pub fn to_snake_case(name: str) -> str {
     out.to_str() ?? name.clone()
 }
 
-priv fn to_screaming_snake(name: str) -> str {
-    let snake = to_snake_case(name)
-    let out = std.bytes.Bytes.with_capacity(snake.len())
-    for i in 0..snake.len() {
-        let b = snake.byte(i)
-        out.push_byte(if is_ascii_lower(b) { b - 32 } else { b })
-    }
-    out.to_str() ?? snake
-}
+priv fn to_screaming_snake(name: str) -> str { std.text.ascii_upper_str(to_snake_case(name)) }
 
 priv fn escape_blood_str(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 4)
